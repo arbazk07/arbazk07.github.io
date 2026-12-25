@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Muhammad Arbaz Khan | Systems, Applied ML &amp; Open Source</title>
+  <meta name="description" content="Engineering notes, empirical ML audits, and open-source systems write-ups by Muhammad Arbaz Khan (Software Engineer at Entropy, BS AI at FAST-NUCES).">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/" aria-current="page">Writing</a>
+        <a href="#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <section class="hero">
+      <span class="hero-eyebrow">Engineering &amp; Research Notes</span>
+      <h1>Systems, Vector Search, and Empirical ML Audits</h1>
+      <p class="lead">
+        I'm a Software Engineer at <strong>Entropy</strong> and a BS Artificial Intelligence undergraduate at <strong>FAST-NUCES Islamabad</strong> (Semester Gold Medalist). I write about production bugs I've fixed in open-source Python SDKs, trace-driven LLM infrastructure experiments, and data-leakage traps in published ML benchmarks.
+      </p>
+    </section>
+
+    <section aria-labelledby="writing-heading">
+      <h2 id="writing-heading">Technical Articles</h2>
+      <div class="card-list">
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">LLM Systems</span>
+            <span class="badge">Dec 26, 2026 &middot; 8 min read</span>
+          </div>
+          <h3><a href="/posts/carbon-aware-llm-routing/">Replaying 8,671 Azure LLM Requests: Why Queue Pressure Beats Fresh Grid-Carbon Data</a></h3>
+          <p>
+            Routing LLM traffic toward solar-heavy grids looks easy until a burst saturates your greenest workers. Across 396 trace replays of Microsoft's Azure LLM dataset, dropping queue feedback blew P95 latency to 873.8 seconds, while 3-hour-old carbon telemetry barely hurt at all.
+          </p>
+          <div class="card-links">
+            <a href="/posts/carbon-aware-llm-routing/">Read article &rarr;</a>
+            <a href="https://github.com/arbazk07/llm-carbon-router-sim" rel="noopener">Simulator code</a>
+            <a href="/papers/carbon-aware-llm-routing.pdf">PDF paper</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">Applied ML &amp; Data Science</span>
+            <span class="badge">Dec 24, 2026 &middot; 7 min read</span>
+          </div>
+          <h3><a href="/posts/aqi-target-leakage-audit/">We Audited a 99.98%-Accuracy Air-Quality Paper: Target Leakage Cost 19 Points, Pre-Split KNN Cost 0.2</a></h3>
+          <p>
+            When a published CapsuleNet classifier claimed 99.98% accuracy on six air-quality buckets, we ran a paired 2x2 factorial audit across 24,850 station records to separate pre-split KNN imputation from a leaked numeric AQI column. Almost all the inflation came from one column.
+          </p>
+          <div class="card-links">
+            <a href="/posts/aqi-target-leakage-audit/">Read article &rarr;</a>
+            <a href="https://github.com/arbazk07/aqi-capsnet-leakage-audit" rel="noopener">Audit code &amp; CSVs</a>
+            <a href="/papers/aqi-capsnet-leakage-audit.pdf">PDF paper</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">Open Source Python</span>
+            <span class="badge">Dec 22, 2026 &middot; 6 min read</span>
+          </div>
+          <h3><a href="/posts/qdrant-local-bm25-multiprocessing/">Why Multiprocessing Workers Kept Hitting localhost:6333 in Qdrant's Local Embedding Mode</a></h3>
+          <p>
+            Passing <code>parallel=2</code> to <code>QdrantClient(":memory:")</code> during local FastEmbed/BM25 ingestion crashed spawned Python workers with connection errors. Tracing <code>spawn</code> process arguments in <code>qdrant-client</code> turned up a missing boolean flag across worker boundaries.
+          </p>
+          <div class="card-links">
+            <a href="/posts/qdrant-local-bm25-multiprocessing/">Read article &rarr;</a>
+            <a href="https://github.com/qdrant/qdrant-client/pull/1863" rel="noopener">Merged PR #1863</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="research" aria-labelledby="papers-heading">
+      <h2 id="papers-heading">Research Preprints &amp; Open-Source Work</h2>
+      <div class="card-list">
+        <article class="post-card">
+          <span class="badge">Preprint &middot; 2026</span>
+          <h3><a href="/papers/carbon-aware-llm-routing.pdf">Carbon-Aware Routing for Interactive LLM Inference Under Bursty Demand and Stale Carbon Signals</a></h3>
+          <p>
+            <strong>Muhammad Arbaz Khan</strong> and Muhammad Taha Ehtisham (FAST-NUCES). Trace-driven discrete-event evaluation of 11 deterministic routing policies and ablations across 27.3M Azure LLM trace records and 15-minute Electricity Maps operational carbon series.
+          </p>
+          <div class="card-links">
+            <a href="/papers/carbon-aware-llm-routing.pdf">Download PDF (9 pp.)</a>
+            <a href="https://github.com/arbazk07/llm-carbon-router-sim" rel="noopener">GitHub Repository</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <span class="badge">Preprint &middot; 2026</span>
+          <h3><a href="/papers/aqi-capsnet-leakage-audit.pdf">When AQI Predicts Its Own Category: A Controlled Leakage Audit of CapsuleNet Air-Quality Classification</a></h3>
+          <p>
+            <strong>Muhammad Arbaz Khan</strong> and Muhammad Izen Ali (FAST-NUCES). Matched 2x2 factorial evaluation separating deterministic target-proxy leakage from transductive pre-split KNN covariate imputation across CapsuleNet and XGBoost.
+          </p>
+          <div class="card-links">
+            <a href="/papers/aqi-capsnet-leakage-audit.pdf">Download PDF (7 pp.)</a>
+            <a href="https://github.com/arbazk07/aqi-capsnet-leakage-audit" rel="noopener">GitHub Repository</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <span class="badge">Open Agentic Web &middot; Merged Directory Entry</span>
+          <h3><a href="https://github.com/arbazk07/scopeshield-agentic-web" rel="noopener">ScopeShield &amp; PayRail Oracle: Cryptographic Delegation for Multi-Origin Web Agents</a></h3>
+          <p>
+            Two live interoperable agentic origins implementing Web Crypto ECDSA P-256 delegation chains, RFC 9421 HTTP Message Signatures, and cross-origin verification (merged into <code>cognizant-ai-labs/agentic-web#373</code>).
+          </p>
+          <div class="card-links">
+            <a href="https://arbazk07.github.io/scopeshield-agentic-web/" rel="noopener">Live Origin A</a>
+            <a href="https://payrail-oracle.vercel.app/" rel="noopener">Live Origin B</a>
+            <a href="https://github.com/arbazk07/scopeshield-agentic-web" rel="noopener">Source Repo</a>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>&copy; 2026 Muhammad Arbaz Khan &middot; Islamabad, Pakistan</span>
+      <span><a href="mailto:marbazkhaan07@gmail.com">marbazkhaan07@gmail.com</a> &middot; <a href="https://github.com/arbazk07">github.com/arbazk07</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>
