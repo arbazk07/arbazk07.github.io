@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Why Multiprocessing Workers Skipped Local BM25 Inference in Qdrant's Python Client | Muhammad Arbaz Khan</title>
+  <meta name="description" content="Tracing a subtle multiprocessing bug in qdrant-client (#1863) where parallel worker pools dropped is_local_mode and left Qdrant/bm25 Documents unembedded in local mode.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Open Source Python &amp; Vector Search</span>
+      <h1>Why Multiprocessing Workers Skipped Local BM25 Inference in Qdrant's Python Client</h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 24, 2026</span>
+        <span><a href="https://github.com/qdrant/qdrant-client/pull/1863" rel="noopener">Merged PR: qdrant/qdrant-client#1863</a></span>
+      </div>
+
+      <p>
+        Multiprocessing bugs rarely crash where the mistake actually happens. Something forgets to forward one boolean across a process boundary, a child worker quietly takes the wrong branch, and thirty lines later a storage engine blows up complaining about an unexpected object type.
+      </p>
+
+      <p>
+        That exact trap bit <code>qdrant-client</code> whenever developers combined local mode (<code>QdrantClient(":memory:")</code> or on-disk <code>path=...</code>) with parallel BM25 ingestion.
+      </p>
+
+      <p>
+        Single-process ingestion worked. Parallel mode broke instantly.
+      </p>
+
+      <h2>Reproducing the Failure in Twelve Lines</h2>
+
+      <p>
+        Qdrant supports passing a <code>models.Document(text=..., model="Qdrant/bm25")</code> directly inside point vectors. Against a remote Qdrant server (<code>v1.15.2+</code>), the server itself tokenizes and scores <code>Qdrant/bm25</code> natively in Rust, so the Python SDK purposefully leaves <code>Qdrant/bm25</code> documents untouched on the wire.
+      </p>
+
+      <p>
+        Local mode (<code>QdrantLocal</code>) doesn't have a remote Rust server attached. Instead, <code>qdrant-client</code> falls back to local <strong>FastEmbed</strong> sparse inference on the client side. Watch what happened when you scaled that local upload from one worker to two:
+      </p>
+
+<pre><code>from qdrant_client import QdrantClient, models
+
+client = QdrantClient(":memory:")
+client.create_collection(
+    collection_name="docs",
+    sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+)
+
+points = [
+    models.PointStruct(
+        id=i,
+        vector={"bm25": models.Document(text=f"sparse retrieval chunk {i}", model="Qdrant/bm25")},
+    )
+    for i in range(64)
+]
+
+# parallel=1 succeeded; parallel=2 failed inside QdrantLocal!
+client.upload_points(collection_name="docs", points=points, parallel=2, batch_size=16)</code></pre>
+
+      <p>
+        With <code>parallel=1</code>, every <code>models.Document</code> came out of the embedder pipeline neatly converted into a <code>models.SparseVector(indices=[...], values=[...])</code>. With <code>parallel=2</code>, the worker pool handed raw, un-embedded <code>Document</code> objects straight into <code>QdrantLocal</code>, triggering downstream validation failures because local storage only understands numeric vectors.
+      </p>
+
+      <h2>Tracing the Flag Across Process Boundaries</h2>
+
+      <p>
+        To see why single-threaded and multi-process paths disagreed, I opened <code>qdrant_client/embed/model_embedder.py</code> and compared the two branches inside <code>ModelEmbedder.embed_models_strict</code>.
+      </p>
+
+      <p>
+        On the main process, <code>ModelEmbedder</code> tracks a flag named <code>self._is_builtin_embedder_available</code>:
+      </p>
+
+      <ul>
+        <li>When talking to a remote Qdrant server, <code>_is_builtin_embedder_available</code> is <code>True</code>, meaning <code>is_local_mode</code> is <code>False</code> and <code>Qdrant/bm25</code> documents can pass straight through to the server.</li>
+        <li>When running against <code>QdrantLocal</code> (<code>:memory:</code> or local path), <code>_is_builtin_embedder_available</code> is <code>False</code>, meaning <code>is_local_mode</code> is <code>True</code> and the Python client <em>must</em> embed <code>Qdrant/bm25</code> locally via FastEmbed.</li>
+      </ul>
+
+      <p>
+        In the sequential branch (<code>parallel is None or parallel == 1</code>), <code>ModelEmbedder</code> called its own <code>self.embed(...)</code> method directly, which already knew <code>is_local_mode = not self._is_builtin_embedder_available</code>.
+      </p>
+
+      <p>
+        Now look at what the parallel branch was doing right below it around line 140:
+      </p>
+
+<pre><code># Before PR #1863 in qdrant_client/embed/model_embedder.py
+for batch in pool.ordered_map(
+    raw_models_batches, batch_size=multiprocessing_batch_size
+):
+    yield from batch</code></pre>
+
+      <p>
+        Spot what's missing?
+      </p>
+
+      <p>
+        <code>JsonRpcPool</code> worker entrypoints don't inherit instance attributes from <code>self</code> across <code>spawn</code> process boundaries unless you serialize and pass them explicitly as keyword arguments into <code>pool.ordered_map(...)</code>, which meant every child worker fell back to its hardcoded <code>is_local_mode: bool = False</code> signature default. So every spawned worker assumed a remote Qdrant cluster would score <code>Qdrant/bm25</code> upstream, skipped FastEmbed inference altogether, and handed raw <code>Document</code> structs back to the parent process!
+      </p>
+
+      <h2>The Three-Line Fix (and Regression Tests Across Python 3.11-3.14)</h2>
+
+      <p>
+        Once the root cause was clear, the patch itself in <a href="https://github.com/qdrant/qdrant-client/pull/1863" rel="noopener"><code>qdrant/qdrant-client#1863</code></a> was surgical:
+      </p>
+
+<pre><code>             for batch in pool.ordered_map(
+-                raw_models_batches, batch_size=multiprocessing_batch_size
++                raw_models_batches,
++                batch_size=multiprocessing_batch_size,
++                is_local_mode=not self._is_builtin_embedder_available,
+             ):
+                 yield from batch</code></pre>
+
+      <div tabindex="0" role="region" aria-labelledby="qdrant-mode-caption" class="table-wrapper">
+        <table style="--label-2: 'Builtin BM25?'; --label-3: 'Before Fix (parallel>=2)'; --label-4: 'After PR #1863';">
+          <caption id="qdrant-mode-caption">Worker behavior for Qdrant/bm25 across client backends</caption>
+          <thead>
+            <tr>
+              <th scope="col">Client Backend</th>
+              <th scope="col">Server Built-in BM25</th>
+              <th scope="col">Before Fix (<code>parallel &gt;= 2</code>)</th>
+              <th scope="col">After PR #1863</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Remote Qdrant Server</th>
+              <td>Available (<code>True</code>)</td>
+              <td><code>is_local_mode=False</code> (server embeds)</td>
+              <td><code>is_local_mode=False</code> (unchanged)</td>
+            </tr>
+            <tr>
+              <th scope="row">Local <code>:memory:</code> / Disk</th>
+              <td>Unavailable (<code>False</code>)</td>
+              <td>Worker defaulted to <code>False</code> &rarr; crash</td>
+              <td><code>is_local_mode=True</code> &rarr; FastEmbed workers succeed</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Writing the regression test mattered even more than the three-line diff. Bugs love hiding in OS defaults. On Windows and macOS, Python defaults to the <code>spawn</code> start method rather than Linux's older <code>fork</code> behavior, which forces every worker process to re-import modules from scratch without inheriting copy-on-write parent memory or unserialized instance state. Testing both <code>upload_points(..., parallel=2)</code> and <code>upload_collection(..., parallel=2)</code> against <code>QdrantClient(":memory:")</code> with <code>Qdrant/bm25</code> documents exercised the full worker serialization path across Python 3.11 through 3.14 in CI.
+      </p>
+
+      <p>
+        Qdrant core maintainer <code>@joein</code> reviewed and merged <a href="https://github.com/qdrant/qdrant-client/pull/1863" rel="noopener">PR #1863</a> into <code>dev</code> the same week. Whenever you wrap a class method inside a process pool, audit every default keyword argument on the static worker target; defaults designed for your "common" remote path will cheerfully sabotage your local fallback.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>
