@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Replaying 8,671 Azure LLM Requests: Why Queue Pressure Beats Fresh Grid-Carbon Data | Muhammad Arbaz Khan</title>
+  <meta name="description" content="Across 396 trace-driven replays of Microsoft's Azure LLM Inference dataset, dropping queue pressure blew P95 latency to 873.8 seconds while 180-minute-stale carbon data barely registered.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">LLM Infrastructure &amp; Systems</span>
+      <h1>Replaying 8,671 Azure LLM Requests: Why Queue Pressure Beats Fresh Grid-Carbon Data</h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 26, 2026</span>
+        <span><a href="https://github.com/arbazk07/llm-carbon-router-sim" rel="noopener">GitHub Repo</a></span>
+        <span><a href="/papers/carbon-aware-llm-routing.pdf">Full Preprint (PDF)</a></span>
+      </div>
+
+      <p>
+        On paper, carbon-aware LLM routing sounds almost effortless. Poll a grid-emissions API every 15 minutes, check which region is burning more solar or wind right now, and steer incoming chat completions toward the cleanest data center.
+      </p>
+
+      <p>
+        Real traffic ruins that pitch in about twelve seconds.
+      </p>
+
+      <p>
+        Earlier this semester at FAST-NUCES, I teamed up with <strong>Muhammad Taha Ehtisham</strong> to test how simple request-forwarding policies actually behave when interactive LLM arrivals spike and regional worker pools can't autoscale on a dime. Instead of feeding synthetic Poisson arrivals into a spreadsheet, we wired up a discrete-event Python simulator against <strong>Microsoft's 27.3-million-row Azure LLM Inference Trace (May 12-18, 2024)</strong> and paired it with 15-minute operational carbon series from <strong>Electricity Maps</strong> across three U.S. grid zones (<code>US-CAL-CISO</code>, <code>TEX-ERCO</code>, and <code>MIDA-PJM</code>).
+      </p>
+
+      <p>
+        Before writing the analysis scripts, I expected stale carbon telemetry to be our biggest enemy. If a grid feed lags by two or three hours, shouldn't a carbon-aware router start making terrible decisions?
+      </p>
+
+      <p>
+        It didn't. Queue blindness was what killed the system.
+      </p>
+
+      <figure>
+        <img src="/assets/img/cnet-architecture.png" alt="Pipeline diagram showing Azure LLM trace arrivals flowing through UTC window selection, token-based service and energy estimates, SLO-filtered routing policy decisions with Electricity Maps carbon series, and 396-run replay metrics." width="1400" height="370">
+        <figcaption>Our trace-replay pipeline: identical chronological Azure windows and random seeds drive all 11 routing policies.</figcaption>
+      </figure>
+
+      <h2>How We Set Up the 396-Run Replay</h2>
+
+      <p>
+        Every record in Microsoft's conversation trace gives an arrival timestamp, prompt token count (<code>ContextTokens</code>), and completion token count (<code>GeneratedTokens</code>). Because prefill and decode consume very different amounts of time and energy per token, treating every HTTP request as an identical unit hides head-of-line blocking completely.
+      </p>
+
+      <p>
+        We split the week chronologically: May 12-15 for calibration, May 16-18 strictly held out. From each held-out day we pulled two five-minute windows (one median-traffic bucket and one daily peak burst), giving <strong>8,671 scored requests</strong> after a 60-second queue-building warmup per episode. Using calibration runs only, we locked an SLO ceiling at <code>7,400 ms</code> (rounded up from the fastest no-queue P95 of <code>7,331.958 ms</code>) and froze a constrained hybrid objective across feasible regions:
+      </p>
+
+<pre><code>def select_constrained_hybrid(candidates, slo_ms=7400.0):
+    # Step 1: Drop regions with zero free capacity or predicted latency > 7.4s
+    feasible = [
+        r for r in candidates
+        if r.has_capacity and r.predicted_latency_ms &lt;= slo_ms
+    ]
+    if not feasible:
+        # Explicit least-latency fallback when every region is hot
+        return min(candidates, key=lambda r: r.predicted_latency_ms), True
+
+    # Step 2: Min-max normalize carbon, latency, and queue pressure across feasible pool
+    best = min(
+        feasible,
+        key=lambda r: 0.5 * r.norm_carbon + 0.3 * r.norm_latency + 0.2 * r.norm_queue,
+    )
+    return best, False</code></pre>
+
+      <p>
+        Crossing <strong>11 routing policies</strong> (baselines plus single-term ablations), <strong>4 carbon-signal ages</strong> (<code>0</code>, <code>15</code>, <code>60</code>, and <code>180</code> minutes), <strong>3 offered-load multipliers</strong> (roughly <code>40%</code>, <code>80%</code>, and <code>120%</code> of aggregate worker capacity), and <strong>3 seeds</strong> gave us 396 matched simulation runs.
+      </p>
+
+      <h2>Where Carbon Routing Pays Off (and Where It Snaps)</h2>
+
+      <p>
+        Utilization dictates everything. When workers have breathing room, shifting requests toward California solar windows cuts modeled compute emissions sharply without hurting users. Once load crosses aggregate worker capacity, routing weights become irrelevant.
+      </p>
+
+      <div tabindex="0" role="region" aria-labelledby="cnet-main-caption" class="table-wrapper">
+        <table style="--label-2: 'Policy'; --label-3: 'CO2e / 1k tok'; --label-4: 'P95 (s)'; --label-5: 'P99 (s)'; --label-6: 'SLO Violations';">
+          <caption id="cnet-main-caption">Held-out performance averaged across 4 signal ages and 3 seeds (8,671 requests per run)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Load Tier</th>
+              <th scope="col">Routing Policy</th>
+              <th scope="col" class="num">CO2e / 1k tokens (g)</th>
+              <th scope="col" class="num">Mean P95 (s)</th>
+              <th scope="col" class="num">Mean P99 (s)</th>
+              <th scope="col" class="num">Violations (&gt;7.4s)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Low (~40%)</th>
+              <td>Constrained Hybrid</td>
+              <td class="num"><strong>0.0557</strong></td>
+              <td class="num">7.30</td>
+              <td class="num">10.93</td>
+              <td class="num">4.56%</td>
+            </tr>
+            <tr>
+              <th scope="row">Low (~40%)</th>
+              <td>Latency First</td>
+              <td class="num">0.0855</td>
+              <td class="num">7.17</td>
+              <td class="num">11.00</td>
+              <td class="num">4.62%</td>
+            </tr>
+            <tr>
+              <th scope="row">Low (~40%)</th>
+              <td>Carbon First + SLO</td>
+              <td class="num">0.0399</td>
+              <td class="num">7.35</td>
+              <td class="num">14.19</td>
+              <td class="num">4.57%</td>
+            </tr>
+            <tr>
+              <th scope="row">Medium (~80%)</th>
+              <td>Constrained Hybrid</td>
+              <td class="num"><strong>0.0685</strong></td>
+              <td class="num">7.67</td>
+              <td class="num">11.49</td>
+              <td class="num">5.53%</td>
+            </tr>
+            <tr>
+              <th scope="row">Medium (~80%)</th>
+              <td>Latency First</td>
+              <td class="num">0.0860</td>
+              <td class="num">7.65</td>
+              <td class="num">11.42</td>
+              <td class="num">5.54%</td>
+            </tr>
+            <tr>
+              <th scope="row">High (~120%)</th>
+              <td>Constrained Hybrid</td>
+              <td class="num">0.0863</td>
+              <td class="num">200.57</td>
+              <td class="num">214.37</td>
+              <td class="num">77.06%</td>
+            </tr>
+            <tr>
+              <th scope="row">High (~120%)</th>
+              <td>Latency First</td>
+              <td class="num">0.0901</td>
+              <td class="num">199.39</td>
+              <td class="num">213.12</td>
+              <td class="num">77.14%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        At low load, our constrained hybrid cut modeled operational emissions by <strong>34.8%</strong> compared to latency-first routing (<code>0.0557 g</code> vs. <code>0.0855 g</code> per 1,000 output tokens). Mean run-level P95 moved by just <code>131 ms</code> (<code>7.30 s</code> vs. <code>7.17 s</code>), and paired cluster bootstrap resampling confirmed zero difference in SLO violation rates (<code>95% CI [-0.148, +0.011]</code> percentage points). At medium load, we still banked a <strong>20.3%</strong> carbon cut with a <code>17 ms</code> P95 gap.
+      </p>
+
+      <p>
+        Then came the <code>120%</code> overload runs. P95 latency exploded past <strong>200 seconds</strong> across every policy, and <code>77.1%</code> of requests missed the <code>7.4 s</code> deadline. No scoring formula can invent GPUs you don't own.
+      </p>
+
+      <figure>
+        <img src="/assets/img/cnet-pareto.png" alt="Three scatter plots comparing CO2e per 1,000 tokens against mean run-level P95 latency at low, medium, and high load for Constrained Hybrid, Latency First, and Carbon First + SLO." width="1300" height="540">
+        <figcaption>Carbon-latency trade-offs across load tiers. Notice how Carbon First + SLO drifts up to 9.90s P95 at medium load while the queue-weighted hybrid hugs Latency First at 7.67s.</figcaption>
+      </figure>
+
+      <h2>The 873-Second Surprise Inside the Ablations</h2>
+
+      <p>
+        My favorite table in the whole project came from ripping one piece out of the router at a time while keeping load low (<code>~40%</code> capacity).
+      </p>
+
+      <p>
+        When we zeroed out the <code>0.2</code> queue-pressure weight (<code>No queue</code>), modeled carbon dropped all the way down to <code>0.0253 g/1k tokens</code>. Great news for emissions, right? Check the latency column: <strong>P95 shot from 7.30 seconds to 873.80 seconds</strong>, with <code>78.09%</code> of requests failing the SLO even though 60% of global cluster capacity was sitting idle in the other two regions! Without an explicit queue-pressure penalty, every burst stampeded straight into the single cleanest zone until its local FIFO queue backed up by fourteen minutes.
+      </p>
+
+      <p>
+        Two other ablations failed almost as hard at low load. Removing the <code>7,400 ms</code> feasibility filter pushed P95 to <code>351.70 s</code> (<code>29.17%</code> violations). Swapping token-aware energy/service estimates for a flat per-request constant drove P95 to <code>426.48 s</code> (<code>48.87%</code> violations) because 1,500-token completions quietly hogged workers that looked "free" on request count alone.
+      </p>
+
+      <h2>Why 3-Hour-Old Carbon Signals Barely Hurt</h2>
+
+      <p>
+        Compare those 400-to-870-second disasters against our telemetry-lag sweep. Delaying Electricity Maps readings from fresh (<code>0 min</code>) all the way to <strong>180 minutes stale</strong> nudged medium-load carbon from <code>0.0678 g</code> to <code>0.0705 g</code> and P95 from <code>7.65 s</code> to <code>7.70 s</code>.
+      </p>
+
+      <figure>
+        <img src="/assets/img/cnet-staleness.png" alt="Six line charts showing estimated CO2e and mean P95 latency for Constrained Hybrid across carbon signal ages of 0, 15, 60, and 180 minutes at low, medium, and high load." width="1300" height="620">
+        <figcaption>Staleness sensitivity from 0 to 180 minutes. Regional grid rankings persist across multi-hour solar/fossil windows, whereas queue state flips in milliseconds.</figcaption>
+      </figure>
+
+      <p>
+        Once you look at the underlying physical timescales, the asymmetry makes total sense. Grid-level solar curves between California (<code>US-CAL-CISO</code>) and PJM (<code>MIDA-PJM</code>) turn over across hours. Worker queues inside an LLM cluster saturate in milliseconds. If you're building a multi-region inference gateway today, caching regional carbon factors every 30 to 60 minutes is plenty fast; spend your engineering budget on accurate token-length queue estimation and hard latency circuit breakers instead.
+      </p>
+
+      <div class="callout">
+        <strong>Code, CSVs &amp; Paper:</strong> Every simulation script, synthetic offline demo trace, SHA-256 provenance manifest, and the 396-run held-out summary CSV lives in <a href="https://github.com/arbazk07/llm-carbon-router-sim" rel="noopener">github.com/arbazk07/llm-carbon-router-sim</a>. You can also grab the <a href="/papers/carbon-aware-llm-routing.pdf">compiled 9-page PDF manuscript</a> co-authored with Muhammad Taha Ehtisham.
+      </div>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>

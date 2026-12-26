@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>We Audited a 99.98%-Accuracy Air-Quality Paper: Target Leakage Cost 19 Points, Pre-Split KNN Cost 0.2 | Muhammad Arbaz Khan</title>
+  <meta name="description" content="A paired 2x2 factorial audit across 24,850 Indian air-quality station records separating target-proxy leakage from pre-split KNN imputation on CapsuleNet and XGBoost.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Applied ML &amp; Experimental Validity</span>
+      <h1>We Audited a 99.98%-Accuracy Air-Quality Paper: Target Leakage Cost 19 Points, Pre-Split KNN Cost 0.2</h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 24, 2026</span>
+        <span><a href="https://github.com/arbazk07/aqi-capsnet-leakage-audit" rel="noopener">GitHub Repo</a></span>
+        <span><a href="/papers/aqi-capsnet-leakage-audit.pdf">Full Preprint (PDF)</a></span>
+      </div>
+
+      <p>
+        Whenever a tabular machine-learning paper reports <strong>99.98% test accuracy</strong> on noisy real-world environmental sensors, something in the pipeline is almost certainly leaking.
+      </p>
+
+      <p>
+        Proving <em>which</em> mistake inflated the metric? That's the fun part.
+      </p>
+
+      <p>
+        While reviewing a 2025 multimodal CapsuleNet air-quality study with <strong>Muhammad Izen Ali</strong> at FAST-NUCES, we noticed two textbook red flags in its tabular classification workflow on Rohan Rao's 29,531-row Indian <code>city_day.csv</code> dataset:
+      </p>
+
+      <ol>
+        <li><strong>Pre-split KNN imputation:</strong> Their methodology diagram fitted a five-neighbor <code>KNNImputer</code> across the entire table <em>before</em> splitting into train and test sets, letting held-out feature rows leak into training neighbor averages.</li>
+        <li><strong>A target proxy hiding in plain sight:</strong> Their target label was <code>AQI_Bucket</code> (six severity tiers from <em>Good</em> to <em>Severe</em>), yet their numeric input list still retained the precomputed <code>AQI</code> integer column alongside twelve raw gases (<code>PM2.5</code>, <code>PM10</code>, <code>NO2</code>, <code>SO2</code>, <code>CO</code>, <code>O3</code>, and friends).</li>
+      </ol>
+
+      <p>
+        In our first quick diagnostic run, fixing both issues at once knocked CapsuleNet accuracy down from <code>92.86%</code> to <code>78.93%</code>. That fourteen-point drop raised an obvious argument. Plenty of ML code reviews hammer people for fitting imputers or scalers before <code>train_test_split</code>. How much of that 14-point collapse came from fixing transductive KNN imputation, and how much came from dropping <code>AQI</code>?
+      </p>
+
+      <p>
+        Changing two variables at once couldn't tell us. So we designed a matched <strong>2x2 factorial audit</strong>.
+      </p>
+
+      <figure>
+        <img src="/assets/img/ml-workflow.png" alt="Diagram of the matched 2x2 factorial audit splitting 24,850 labeled city-day rows across seeds 42, 43, and 44 into four arms crossing AQI retention with global vs train-only KNN imputation." width="1200" height="630">
+        <figcaption>Matched 2x2 design: every seed reuses the exact same 70/30 row indices across all four arms and both models.</figcaption>
+      </figure>
+
+      <h2>Locking Split Indices Across 24 Matched Fits</h2>
+
+      <p>
+        After dropping 4,681 rows that lacked an <code>AQI_Bucket</code> label, <strong>24,850 labeled city-day observations</strong> remained across six imbalanced classes (from 1,338 <em>Severe</em> rows up to 8,829 <em>Moderate</em> rows). To prevent random split noise from masquerading as a preprocessing delta, we generated one stratified 70/30 index split per seed (<code>42</code>, <code>43</code>, <code>44</code>) and locked those exact row indices across all four experimental arms:
+      </p>
+
+<pre><code>def prepare(raw_df, train_idx, test_idx, feature_cols, imputation_scope):
+    X = raw_df[feature_cols].to_numpy(dtype=np.float64)
+
+    if imputation_scope == "global_before_split":
+        # Reproduces transductive pre-split imputation on covariates
+        X_imp = KNNImputer(n_neighbors=5).fit_transform(X)
+        X_train, X_test = X_imp[train_idx], X_imp[test_idx]
+    elif imputation_scope == "fit_on_train_only":
+        # Strict deployment boundary: test rows never influence neighbor fits
+        imputer = KNNImputer(n_neighbors=5).fit(X[train_idx])
+        X_train = imputer.transform(X[train_idx])
+        X_test = imputer.transform(X[test_idx])
+
+    scaler = StandardScaler().fit(X_train)
+    return scaler.transform(X_train), scaler.transform(X_test)</code></pre>
+
+      <p>
+        On every cell we trained both the 1D-convolutional dynamic-routing <strong>CapsuleNet</strong> (three routing iterations, margin loss, early stopping) and a 200-tree <strong>XGBoost</strong> baseline. Running all 24 fits on a CPU worker took <code>4,034 seconds</code> end-to-end, and we ran a full independent repeat execution afterward to verify determinism (XGBoost matched bit-for-bit; CapsuleNet shifted by <code>0.093</code> mean absolute percentage points).
+      </p>
+
+      <h2>The Numbers weren't Even Close</h2>
+
+      <p>
+        Here's what came back across the three matched seeds:
+      </p>
+
+      <div tabindex="0" role="region" aria-labelledby="ml-audit-caption" class="table-wrapper">
+        <table style="--label-2: 'AQI Column'; --label-3: 'KNN Scope'; --label-4: 'CapsNet Acc'; --label-5: 'XGBoost Acc'; --label-6: 'XGBoost Macro-F1';">
+          <caption id="ml-audit-caption">3-seed matched 70/30 holdout accuracy and macro-F1 (mean &plusmn; sample SD)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Arm</th>
+              <th scope="col">Numeric AQI</th>
+              <th scope="col">KNN Fit Scope</th>
+              <th scope="col" class="num">CapsuleNet Acc.</th>
+              <th scope="col" class="num">XGBoost Acc.</th>
+              <th scope="col" class="num">XGBoost Macro-F1</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Arm A</th>
+              <td>Retained</td>
+              <td>Global (pre-split)</td>
+              <td class="num">93.00 &plusmn; 0.80%</td>
+              <td class="num"><strong>99.64 &plusmn; 0.07%</strong></td>
+              <td class="num">99.51 &plusmn; 0.13%</td>
+            </tr>
+            <tr>
+              <th scope="row">Arm B</th>
+              <td>Retained</td>
+              <td>Train-only</td>
+              <td class="num">93.07 &plusmn; 0.56%</td>
+              <td class="num"><strong>99.65 &plusmn; 0.08%</strong></td>
+              <td class="num">99.50 &plusmn; 0.15%</td>
+            </tr>
+            <tr>
+              <th scope="row">Arm C</th>
+              <td>Withheld</td>
+              <td>Global (pre-split)</td>
+              <td class="num">78.58 &plusmn; 0.25%</td>
+              <td class="num">80.51 &plusmn; 0.58%</td>
+              <td class="num">78.29 &plusmn; 0.72%</td>
+            </tr>
+            <tr>
+              <th scope="row">Arm D</th>
+              <td>Withheld</td>
+              <td>Train-only</td>
+              <td class="num"><strong>78.79 &plusmn; 0.42%</strong></td>
+              <td class="num"><strong>80.44 &plusmn; 0.63%</strong></td>
+              <td class="num">77.89 &plusmn; 0.61%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Look at Arm A versus Arm B, and Arm C versus Arm D. Pre-split KNN barely mattered. Fitting five-neighbor KNN globally across all 24,850 rows before splitting changed CapsuleNet accuracy by <strong>-0.21 percentage points</strong> without <code>AQI</code> (and <code>-0.08</code> points with <code>AQI</code>), while on XGBoost it shifted accuracy by just <strong>+0.07 points</strong>. That wasn't the leak.
+      </p>
+
+      <p>
+        Now look at what happened when we withheld the <code>AQI</code> column. CapsuleNet dropped by <strong>14.42 percentage points</strong>, and XGBoost plummeted by <strong>19.12 percentage points</strong> (21.62 points on Macro-F1!).
+      </p>
+
+      <figure>
+        <img src="/assets/img/ml-confusions.png" alt="Side-by-side seed-42 CapsuleNet confusion matrices comparing AQI-retained vs AQI-withheld predictions under train-only KNN." width="1200" height="540">
+        <figcaption>Seed-42 CapsuleNet confusion matrices under train-only KNN: retaining numeric AQI (left) vs. predicting strictly from pollutants, date, and city (right).</figcaption>
+      </figure>
+
+      <h2>Why XGBoost Exposed the Leak Faster Than CapsuleNet</h2>
+
+      <p>
+        Notice one subtle clue in the table above. When <code>AQI</code> was present, untuned XGBoost hit <strong>99.64%</strong> while the 1D CapsuleNet stalled at <strong>93.00%</strong>. Why?
+      </p>
+
+      <p>
+        India's Central Pollution Control Board defines <code>AQI_Bucket</code> with hard integer step thresholds on <code>AQI</code> (<code>0-50</code> Good, <code>51-100</code> Satisfactory, <code>101-200</code> Moderate, <code>201-300</code> Poor, <code>301-400</code> Very Poor, <code>401+</code> Severe). Gradient-boosted decision trees slice single columns with exact axis-aligned splits (<code>if AQI &lt;= 100.5</code>), recovering the official CPCB lookup table in half a dozen splits! Meanwhile, passing standardized features through 1D convolutions and squash routing blurs sharp scalar cutoffs slightly, costing CapsuleNet six points on a trivial rule-recovery task.
+      </p>
+
+      <p>
+        Once you remove <code>AQI</code> and force both models to infer air-quality severity strictly from chemical concentrations (<code>PM2.5</code>, <code>PM10</code>, <code>NOx</code>, <code>CO</code>, <code>SO2</code>, <code>O3</code>), both classifiers land right around <strong>79% to 80%</strong>, with XGBoost still edging out CapsuleNet by 1.65 points in a tiny fraction of the training time.
+      </p>
+
+      <h2>Two Takeaways I Keep in Every Tabular Review Now</h2>
+
+      <p>
+        First, always wrap imputers and scalers inside scikit-learn <code>Pipeline</code> objects fitted strictly on <code>X_train</code>, even though transductive covariate KNN barely moved scores on a 24,850-row table here. On small-sample biomedical datasets or feature-selection loops, pre-split transforms bite much harder.
+      </p>
+
+      <p>
+        Second, don't stop auditing once you've fixed a <code>train_test_split</code> ordering bug. Whenever an untuned tree model breaks 99% on noisy physical sensors, train a five-depth decision tree and print <code>feature_importances_</code> before celebrating. Nine times out of ten, you'll find a deterministic cousin of your target column hiding right inside the raw CSV.
+      </p>
+
+      <div class="callout">
+        <strong>Reproduce the 24-Run Audit:</strong> Scripts, raw per-seed CSVs, paired factor-contrast tables, and our <a href="/papers/aqi-capsnet-leakage-audit.pdf">7-page IEEEtran preprint</a> (co-authored with Muhammad Izen Ali) are open-sourced at <a href="https://github.com/arbazk07/aqi-capsnet-leakage-audit" rel="noopener">github.com/arbazk07/aqi-capsnet-leakage-audit</a>.
+      </div>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>
