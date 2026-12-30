@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Preserving Reassigned Values Across Loops and Conditionals in Marimo's Converter | Muhammad Arbaz Khan</title>
+  <meta name="description" content="How marimo's .ipynb-to-reactive-Python converter handled variable redefinitions across cells, and why loop and conditional reassignments needed carry-in bindings.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Open Source Python &amp; Reactive Notebooks</span>
+      <h1>Preserving Reassigned Values Across Loops and Conditionals in Marimo's Converter</h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 31, 2026</span>
+        <span><a href="https://github.com/marimo-team/marimo/pull/12624" rel="noopener">Open PR: marimo-team/marimo#12624</a></span>
+      </div>
+
+      <p>
+        Jupyter notebooks let you redefine the same variable name across as many cells as you want. Marimo notebooks don't: because execution order is driven by a reactive dependency graph (DAG), every global variable in a Marimo file can only be defined by a single cell.
+      </p>
+
+      <p>
+        To bridge the two, <code>marimo/_convert/ipynb/to_ir.py</code> runs a pass called <code>transform_fixup_multiple_definitions</code> that renames shadowed variables into cell-private names (such as <code>_x</code>) or fresh suffixed names so each cell stays valid in the DAG.
+      </p>
+
+      <h2>Where Straight Renaming Broke Control Flow</h2>
+
+      <p>
+        When a later cell simply writes <code>x = x + 1</code> at top level, renaming the previous cell's output and the new cell's output works cleanly. Things break when the reassignment happens <em>conditionally</em> or <em>inside a loop</em>:
+      </p>
+
+<pre><code># Cell 1
+threshold = 0.5
+
+# Cell 2
+if use_strict:
+    threshold = 0.9</code></pre>
+
+      <p>
+        If Cell 2 renames <code>threshold</code> on the left-hand side without carrying in the value from Cell 1 when <code>use_strict</code> is <code>False</code>, the new variable becomes unbound on the false branch—raising <code>UnboundLocalError</code> or silently dropping the initial value. The same thing happens with <code>for</code> loops that never iterate, <code>try/except</code> blocks, or <code>x += 1</code> / attribute mutations when the loop doesn't run.
+      </p>
+
+      <h2>Carry-In Bindings + Scope-Aware Renaming</h2>
+
+      <p>
+        In <a href="https://github.com/marimo-team/marimo/pull/12624" rel="noopener"><code>marimo-team/marimo#12624</code></a>, I updated <code>marimo/_convert/ipynb/to_ir.py</code> so that when a cell redefines a variable inside a conditional, loop, or <code>try</code> block, the converter preserves the carry-in binding from the earlier definition before the control-flow block executes, and updates <code>PrivateRenamer</code> / <code>_rename_in_scope</code> and <code>transform_duplicate_definitions</code> to respect those bindings without introducing cycles in the reactive graph.
+      </p>
+
+      <p>
+        To make sure the IR transformation didn't just look right as strings, the test suite in <code>tests/_convert/ipynb/test_ipynb_to_ir.py</code> and <code>test_ipynb_to_marimo.py</code> executes converted notebooks end-to-end and checks that final runtime values match Jupyter's sequential execution (154/154 tests passing).
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>

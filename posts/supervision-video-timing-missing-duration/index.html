@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Handling Missing Frame Durations in Supervision's _video_timing | Muhammad Arbaz Khan</title>
+  <meta name="description" content="Why PyAV frames with duration=None crashed VideoInfo.from_video_path in roboflow/supervision (#3458) and how a four-line guard shipped in v0.34.4.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Open Source Python &amp; Computer Vision</span>
+      <h1>Handling Missing Frame Durations in Supervision's <code>_video_timing</code></h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 24, 2026</span>
+        <span><a href="https://github.com/roboflow/supervision/pull/3458" rel="noopener">Merged PR: roboflow/supervision#3458 (v0.34.4)</a></span>
+      </div>
+
+      <p>
+        Video containers are messy. Even when a stream decodes cleanly frame by frame, per-packet metadata like <code>pkt_duration</code> is optional in several muxers and live capture pipelines. When PyAV decodes those streams, <code>frame.duration</code> comes back as <code>None</code>.
+      </p>
+
+      <p>
+        In <code>roboflow/supervision</code>, <code>_video_timing</code> inside <code>src/supervision/video/info.py</code> multiplied <code>frame.duration * frame.time_base</code> unconditionally. On any video without packet durations, probing video metadata crashed with <code>TypeError: unsupported operand type(s) for *: 'NoneType' and 'Fraction'</code>.
+      </p>
+
+      <h2>Why the Crash Happened</h2>
+
+      <p>
+        When <code>_video_timing(video_path)</code> walks decoded frames with PyAV to measure frame count and timing, it tracks both the timestamp delta between consecutive frames (<code>last_interval</code>) and the trailing frame duration (<code>last_duration</code>).
+      </p>
+
+<pre><code># Before PR #3458 in src/supervision/video/info.py
+if last_time is not None:
+    last_interval = frame.time - last_time
+last_time = frame.time
+last_duration = float(frame.duration * frame.time_base)</code></pre>
+
+      <p>
+        That works fine for standard MP4 files where the container writes explicit durations on every packet. But WebM streams, screen recordings, and remuxed MKV files frequently omit frame duration on the packet header and rely on presentation timestamps (<code>pts</code> / <code>frame.time</code>) instead.
+      </p>
+
+      <p>
+        Notice that <code>_video_timing</code> also catches <code>(av.FFmpegError, OSError)</code> right below that loop—not <code>TypeError</code>. So a single <code>None</code> in <code>frame.duration</code> escaped the handler and brought down the entire metadata lookup.
+      </p>
+
+      <h2>The Guard and Fallback</h2>
+
+      <p>
+        Because <code>last_interval</code> is already computed from consecutive <code>frame.time</code> values, a missing <code>frame.duration</code> or <code>frame.time_base</code> does not need to fail the whole timing pass. Falling back to <code>0.0</code> keeps total duration intact from timestamps while avoiding any <code>NoneType</code> arithmetic:
+      </p>
+
+<pre><code>last_duration = (
+    float(frame.duration * frame.time_base)
+    if frame.duration is not None and frame.time_base is not None
+    else 0.0
+)</code></pre>
+
+      <p>
+        The regression tests in <code>tests/video/test_info.py</code> cover both normal frames with valid <code>Fraction</code> time bases and mock PyAV streams where <code>frame.duration</code> or <code>frame.time_base</code> is <code>None</code>, verifying that <code>_video_timing</code> returns a valid <code>(fps, frame_count)</code> tuple instead of raising.
+      </p>
+
+      <p>
+        The fix was merged in <a href="https://github.com/roboflow/supervision/pull/3458" rel="noopener"><code>roboflow/supervision#3458</code></a> and shipped in <strong><code>supervision v0.34.4</code></strong>.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>

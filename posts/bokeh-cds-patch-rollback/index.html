@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Making ColumnDataSource.patch Atomic on Failed Conversion in Bokeh | Muhammad Arbaz Khan</title>
+  <meta name="description" content="Why Bokeh's ColumnDataSource.patch left partial slice mutations behind on conversion errors and how recording only overwritten slices enables clean rollback.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Open Source Python &amp; Data Visualization</span>
+      <h1>Making <code>ColumnDataSource.patch</code> Atomic on Failed Conversion in Bokeh</h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 31, 2026</span>
+        <span><a href="https://github.com/bokeh/bokeh/pull/16145" rel="noopener">Open PR: bokeh/bokeh#16145</a></span>
+      </div>
+
+      <p>
+        In Bokeh, <code>ColumnDataSource.patch(patches)</code> exists specifically so you can update individual elements or slices across multiple columns without cloning entire arrays on every tick.
+      </p>
+
+      <p>
+        There was even a comment at the top of <code>PropertyValueColumnData._patch</code> in <code>src/bokeh/core/property/wrappers.py</code> explaining why it didn't copy full columns: <em>"Retaining complete old columns would defeat incremental patching."</em>
+      </p>
+
+      <p>
+        The downside of mutating columns in place inside a loop is what happens when the third patch entry raises <code>ValueError</code> during <code>np.asarray(value).reshape(shape)</code> or sequence assignment. The exception aborted <code>_patch</code> before <code>ColumnsPatchedEvent</code> fired, but the first two mutations were already written into the underlying lists or NumPy arrays—leaving the Python data source out of sync with the browser.
+      </p>
+
+      <h2>Recording Only What Was Overwritten</h2>
+
+      <p>
+        Copying every column upfront would defeat the point of incremental patching. Instead, we only need to snapshot the specific index or slice right before it is overwritten, and replay those snapshots in reverse order if anything raises:
+      </p>
+
+<pre><code>undo: list[tuple[Any, Any, Any]] = []
+try:
+    for name, patch in patches.items():
+        ...
+        for ind, value in patch:
+            if isinstance(ind, np.integer):
+                ind = int(ind)
+            if isinstance(ind, (int, slice)):
+                old: Any = array[ind]
+                copy_fn = getattr(old, "copy", None)
+                prev = (
+                    old.copy()
+                    if isinstance(old, np.ndarray)
+                    else copy_fn()
+                    if isinstance(ind, slice) and callable(copy_fn)
+                    else old
+                )
+                array[ind] = value
+                undo.append((array, ind, prev))
+            else:
+                i, j = ind[0], tuple(ind[1:])
+                target = array[i]
+                old = target[j]
+                shape = old.shape
+                reshaped = np.asarray(value).reshape(shape)
+                prev = old.copy() if isinstance(old, np.ndarray) else old
+                target[j] = reshaped
+                undo.append((target, j, prev))
+except Exception:
+    for target, idx, prev in reversed(undo):
+        target[idx] = prev
+    raise</code></pre>
+
+      <h2>Why <code>.copy()</code> Matters for NumPy Slices</h2>
+
+      <p>
+        In Python lists, <code>array[slice]</code> returns a shallow new list, so saving <code>old</code> directly preserves the original elements. In NumPy, however, <code>array[slice]</code> returns a <strong>view</strong> backed by the same memory buffer. If you save that view without calling <code>.copy()</code>, the subsequent <code>array[ind] = value</code> overwrites the undo snapshot too.
+      </p>
+
+      <p>
+        Guarding with <code>isinstance(old, np.ndarray)</code> (and calling <code>copy()</code> on mutable slice objects when available) ensures rollback restores exact pre-patch values for both Python lists and 1D/2D NumPy arrays—while keeping Pyright strict typing happy across Python 3.13–3.15 in <a href="https://github.com/bokeh/bokeh/pull/16145" rel="noopener"><code>bokeh/bokeh#16145</code></a>.
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>

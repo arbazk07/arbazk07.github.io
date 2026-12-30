@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>Preventing False-Positive Agent Trace Detection in Hugging Face Datasets | Muhammad Arbaz Khan</title>
+  <meta name="description" content="How structural feature markers in huggingface/datasets misclassified ordinary JSON logs as agent traces, and why lazy string-type checking fixed both eager and streaming paths.">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">Muhammad Arbaz Khan</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/">Writing</a>
+        <a href="/#research">Papers</a>
+        <a href="https://github.com/arbazk07" rel="noopener">GitHub</a>
+        <a href="https://www.linkedin.com/in/muhammad-arbaz-khan-ai/" rel="noopener">LinkedIn</a>
+        <button id="theme-toggle" class="theme-btn" type="button">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <article>
+      <span class="hero-eyebrow">Open Source Python &amp; Data Loaders</span>
+      <h1>Preventing False-Positive Agent Trace Detection in Hugging Face <code>datasets</code></h1>
+      <div class="meta-row">
+        <span>By <strong>Muhammad Arbaz Khan</strong></span>
+        <span>Dec 31, 2026</span>
+        <span><a href="https://github.com/huggingface/datasets/pull/9444" rel="noopener">Open PR: huggingface/datasets#9444</a></span>
+      </div>
+
+      <p>
+        Auto-detection heuristics in data loaders are convenient right up until a normal dataset happens to share two common column names with a specialized format.
+      </p>
+
+      <p>
+        In Hugging Face <code>datasets</code>, the JSON builder added automatic detection for coding-agent trace logs (such as Claude Code, Codex, and Droid transcripts). The detector checked <code>has_agent_traces_markers(self.info.features)</code> using purely structural schema rules—for example, whether a JSON file had a string <code>type</code> column alongside <code>timestamp</code>, or a <code>content</code> column.
+      </p>
+
+      <p>
+        The trouble is that <code>{"type": "...", "timestamp": "..."}</code> describes half the event logs on the internet. Ordinary application logs, webhook payloads, and telemetry JSONL files started getting flagged as agent traces, failing loudly with <code>ImportError: To support decoding agent traces, please install 'teich'</code> or crashing inside <code>convert_traces_to_training_data</code>.
+      </p>
+
+      <h2>Why Schema-Only Markers Were Too Broad</h2>
+
+      <p>
+        In <code>src/datasets/packaged_modules/json/json.py</code>, <code>AGENT_TRACES_FEATURES_MARKERS</code> only inspected column names and Arrow types. It never checked whether the actual values in the <code>type</code> column belonged to any known agent trace vocabulary (like <code>"user"</code>, <code>"assistant"</code>, <code>"session_meta"</code>, or <code>"turn_context"</code>).
+      </p>
+
+      <p>
+        Even better, the JSON builder already had the sampled Arrow table <code>pa_table</code> in memory right before calling <code>has_agent_traces_markers</code>. Passing <code>pa_table=pa_table</code> lets us verify that at least one value in <code>type</code> intersects the expected <code>AGENT_TRACES_MARKER_TYPE_VALUES</code> for the matched marker.
+      </p>
+
+      <h2>The Subtle Trap: List and Struct <code>type</code> Columns</h2>
+
+      <p>
+        On review of <a href="https://github.com/huggingface/datasets/pull/9444" rel="noopener"><code>huggingface/datasets#9444</code></a>, a maintainer caught a sharp edge case in my first draft: calling <code>pyarrow.compute.unique(pa_table["type"])</code> eagerly at the top of <code>has_agent_traces_markers</code>.
+      </p>
+
+      <p>
+        ActivityStreams JSON and nested event schemas frequently use list-valued (<code>"type": ["Note", "Article"]</code>) or struct-valued <code>type</code> fields. Calling <code>pc.unique</code> on a list or struct column in PyArrow raises <code>ArrowNotImplementedError</code>, crashing plain JSON loading even when none of the feature markers matched.
+      </p>
+
+      <p>
+        The fix was two-part:
+      </p>
+
+      <ul>
+        <li><strong>Defer <code>pc.unique</code>:</strong> Only inspect <code>pa_table["type"]</code> <em>after</em> a feature marker has already matched.</li>
+        <li><strong>Guard the Arrow type:</strong> Check <code>pa.types.is_string(type_col.type) or pa.types.is_large_string(type_col.type)</code> before calling <code>pc.unique(type_col)</code>.</li>
+      </ul>
+
+<pre><code>def has_agent_traces_markers(features: datasets.Features, pa_table: Optional[pa.Table] = None) -&gt; bool:
+    type_values: Optional[set[str]] = None
+    for marker_name, agent_traces_features_marker in AGENT_TRACES_FEATURES_MARKERS.items():
+        if all(feature_marker(features.get(key)) for key, feature_marker in agent_traces_features_marker.items()):
+            expected_types = AGENT_TRACES_MARKER_TYPE_VALUES.get(marker_name)
+            if pa_table is not None and expected_types is not None and "type" in pa_table.column_names:
+                type_col = pa_table["type"]
+                if pa.types.is_string(type_col.type) or pa.types.is_large_string(type_col.type):
+                    if type_values is None:
+                        type_values = {v for v in pc.unique(type_col).to_pylist() if isinstance(v, str)}
+                    if not (type_values &amp; expected_types):
+                        continue
+            return True
+    return False</code></pre>
+
+      <p>
+        I also added clearer fallback hints if <code>teich</code> isn't installed or if trace parsing fails on a real-looking file (<code>parse_agent_traces=False</code>), along with both eager and streaming regression tests in <code>tests/packaged_modules/test_json.py</code> covering unrelated logs, list-valued <code>type</code>, and struct-valued <code>type</code> (59/59 tests passing).
+      </p>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><a href="/">&larr; Back to all articles</a></span>
+      <span>Muhammad Arbaz Khan &middot; <a href="https://github.com/arbazk07">GitHub</a></span>
+    </div>
+  </footer>
+  <script src="/assets/theme.js" defer></script>
+</body>
+</html>

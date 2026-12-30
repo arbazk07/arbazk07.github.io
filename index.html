@@ -43,6 +43,66 @@
       <div class="card-list">
         <article class="post-card">
           <div>
+            <span class="badge badge-accent">Open Source Python</span>
+            <span class="badge">Dec 31, 2026 &middot; 5 min read</span>
+          </div>
+          <h3><a href="/posts/datasets-agent-traces-false-positive/">Preventing False-Positive Agent Trace Detection in Hugging Face <code>datasets</code></a></h3>
+          <p>
+            Structural schema markers flagged ordinary JSON event logs as coding-agent traces—and eager <code>pc.unique</code> calls crashed on ActivityStreams list/struct <code>type</code> fields. Lazily checking string-valued <code>type</code> entries fixed both eager and streaming modes.
+          </p>
+          <div class="card-links">
+            <a href="/posts/datasets-agent-traces-false-positive/">Read article &rarr;</a>
+            <a href="https://github.com/huggingface/datasets/pull/9444" rel="noopener">Open PR #9444</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">Open Source Python</span>
+            <span class="badge">Dec 31, 2026 &middot; 4 min read</span>
+          </div>
+          <h3><a href="/posts/bokeh-cds-patch-rollback/">Making <code>ColumnDataSource.patch</code> Atomic on Failed Conversion in Bokeh</a></h3>
+          <p>
+            In-place patching avoids copying whole columns, but a failed reshape halfway through left partial mutations behind. Recording only overwritten indices and NumPy slice copies enables clean rollback on error.
+          </p>
+          <div class="card-links">
+            <a href="/posts/bokeh-cds-patch-rollback/">Read article &rarr;</a>
+            <a href="https://github.com/bokeh/bokeh/pull/16145" rel="noopener">Open PR #16145</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">Open Source Python</span>
+            <span class="badge">Dec 31, 2026 &middot; 4 min read</span>
+          </div>
+          <h3><a href="/posts/marimo-notebook-converter-redefs/">Preserving Reassigned Values Across Loops and Conditionals in Marimo's Converter</a></h3>
+          <p>
+            Renaming shadowed variables across Jupyter cells broke whenever a reassignment lived inside an <code>if</code>, <code>for</code>, or <code>try</code> block. Carry-in bindings preserve initial values without introducing cycles in Marimo's reactive DAG.
+          </p>
+          <div class="card-links">
+            <a href="/posts/marimo-notebook-converter-redefs/">Read article &rarr;</a>
+            <a href="https://github.com/marimo-team/marimo/pull/12624" rel="noopener">Open PR #12624</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
+            <span class="badge badge-accent">Open Source Python</span>
+            <span class="badge">Dec 24, 2026 &middot; 4 min read</span>
+          </div>
+          <h3><a href="/posts/supervision-video-timing-missing-duration/">Handling Missing Frame Durations in Supervision's <code>_video_timing</code></a></h3>
+          <p>
+            WebM and remuxed streams often omit per-packet durations, causing PyAV to yield <code>frame.duration=None</code> and crash <code>_video_timing</code> with a <code>TypeError</code>. Falling back to <code>0.0</code> keeps timestamp-based timing intact.
+          </p>
+          <div class="card-links">
+            <a href="/posts/supervision-video-timing-missing-duration/">Read article &rarr;</a>
+            <a href="https://github.com/roboflow/supervision/pull/3458" rel="noopener">Merged PR #3458 (v0.34.4)</a>
+          </div>
+        </article>
+
+        <article class="post-card">
+          <div>
             <span class="badge badge-accent">LLM Systems</span>
             <span class="badge">Dec 26, 2026 &middot; 8 min read</span>
           </div>
